@@ -17,6 +17,9 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.provider.Settings;
 import android.view.View;
 import android.webkit.CookieManager;
@@ -66,7 +69,6 @@ public class MainActivity extends AppCompatActivity {
         swipeRefresh = findViewById(R.id.swipeRefresh);
         progressBar = findViewById(R.id.progressBar);
 
-        // Hardware Acceleration for zero lag
         webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
 
         WebSettings settings = webView.getSettings();
@@ -142,18 +144,11 @@ public class MainActivity extends AppCompatActivity {
         webView.loadUrl(TARGET_URL);
     }
 
-    /**
-     * লাল দাগ দেওয়া অপ্রয়োজনীয় অংশগুলো CSS দিয়ে হাইড করে এবং লাইট থিমের পরিচ্ছন্ন UI তৈরি করে
-     */
     private void injectCleanLightUI() {
         String css = "" +
-                "/* ব্যাকগ্রাউন্ড ও স্মুথ স্ক্রলিং */" +
                 "html, body { background-color: #F8FAFC !important; scroll-behavior: smooth !important; -webkit-tap-highlight-color: transparent !important; }" +
-                "/* নিচের নেভিগেশন বার (Chats, Broadcast, Audience, Templates, AI Agent) হাইড */" +
                 "nav, footer, [class*='bottom-nav'], [class*='BottomNav'], [class*='tab-bar'] { display: none !important; height: 0 !important; }" +
-                "/* সার্চ ইনপুট ও অপ্রয়োজনীয় হেডার হাইড */" +
                 "input[placeholder*='Name, number'], input[placeholder*='message'] { display: none !important; }" +
-                "/* অতিরিক্ত স্ক্রল স্পেস কমানো */" +
                 "main, [class*='chat-list'], [class*='conversation'] { padding-bottom: 12px !important; }";
 
         String js = "javascript:(function() {" +
@@ -182,7 +177,6 @@ public class MainActivity extends AppCompatActivity {
                 "      }" +
                 "    }" +
                 "  });" +
-                "  /* সার্চ বারের প্যারেন্ট কন্টেইনার হাইড */" +
                 "  document.querySelectorAll('input').forEach(inp => {" +
                 "    if ((inp.placeholder || '').toLowerCase().includes('name, number')) {" +
                 "      let box = inp.closest('div');" +
@@ -198,9 +192,6 @@ public class MainActivity extends AppCompatActivity {
         webView.evaluateJavascript(js, null);
     }
 
-    /**
-     * ডিবাউন্সড MutationObserver যা পেজে নতুন মেসেজ এলেই কেবল চেক করবে (কোনো ল্যাগ ছাড়া)
-     */
     private void injectMessageObserver() {
         String js = "javascript:(function() {" +
                 "if (window.__lxObserverInstalled) return;" +
@@ -262,12 +253,36 @@ public class MainActivity extends AppCompatActivity {
             prefs.edit().putStringSet(KEY_NOTIFIED_SET, notified).apply();
 
             runOnUiThread(() -> {
+                triggerVibration();
                 if (isAppInForeground) {
                     playInAppSoundOnly();
                 } else {
                     showSystemNotification(sender, message);
                 }
             });
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void triggerVibration() {
+        try {
+            long[] pattern = {0, 300, 150, 300};
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                VibratorManager vm = (VibratorManager) getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+                if (vm != null) {
+                    vm.getDefaultVibrator().vibrate(VibrationEffect.createWaveform(pattern, -1));
+                }
+            } else {
+                Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+                if (v != null && v.hasVibrator()) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        v.vibrate(VibrationEffect.createWaveform(pattern, -1));
+                    } else {
+                        v.vibrate(pattern, -1);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -302,7 +317,7 @@ public class MainActivity extends AppCompatActivity {
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setAutoCancel(true)
                 .setSound(soundUri)
-                .setVibrate(new long[]{0, 250, 150, 250})
+                .setVibrate(new long[]{0, 300, 150, 300})
                 .setContentIntent(pendingIntent);
 
         NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
