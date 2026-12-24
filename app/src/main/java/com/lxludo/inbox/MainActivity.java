@@ -48,7 +48,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String PREFS_NAME = "InboxNotifyPrefs";
     private static final String KEY_NOTIFIED_SET = "notified_signatures";
 
-    private WebView webView;
+    private BackgroundWebView webView;
     private SwipeRefreshLayout swipeRefresh;
     private ProgressBar progressBar;
     private boolean isAppInForeground = true;
@@ -160,20 +160,20 @@ public class MainActivity extends AppCompatActivity {
                 "}" +
                 "style.innerHTML = `" + css + "`;" +
 
-                "function hideClutterNodes() {" +
-                "  const hideTexts = ['All message', 'Ubaily AI:', 'Orders', 'Customers', 'Dashboard', 'Broadcast', 'Audience', 'Templates', 'AI Agent'];" +
+                "window.__hideClutterNodes = function() {" +
+                "  const exactTargets = ['All messages', 'All message', 'Messenger', 'Instagram', 'Orders', 'Customers', 'Dashboard', 'Broadcast', 'Audience', 'Templates', 'AI Agent'];" +
                 "  document.querySelectorAll('button, a, div, span, h1, h2').forEach(el => {" +
                 "    const txt = (el.innerText || '').trim();" +
                 "    if (txt === 'Chats' && (el.tagName === 'H1' || el.tagName === 'H2' || parseFloat(getComputedStyle(el).fontSize) >= 22)) {" +
                 "      if (el.parentElement && el.parentElement.offsetHeight < 120) el.parentElement.style.display = 'none';" +
                 "      el.style.display = 'none';" +
                 "    }" +
-                "    for (let target of hideTexts) {" +
-                "      if (txt === target || txt.startsWith('Ubaily AI:')) {" +
-                "        let row = el.closest('div[class*=\"flex\"], nav, footer') || el;" +
-                "        if (row && !row.innerText.includes('Unread') && !row.innerText.includes('Important') && !row.innerText.includes('ID:')) {" +
-                "          row.style.display = 'none';" +
-                "        }" +
+                "    if (exactTargets.includes(txt) || txt.startsWith('Ubaily AI:')) {" +
+                "      let parentRow = el.parentElement;" +
+                "      if (parentRow && parentRow.offsetHeight < 90 && !parentRow.innerText.includes('Unread') && !parentRow.innerText.includes('Important') && !parentRow.innerText.includes('ID:')) {" +
+                "        parentRow.style.display = 'none';" +
+                "      } else if (!el.innerText.includes('Unread') && !el.innerText.includes('Important') && !el.innerText.includes('ID:')) {" +
+                "        el.style.display = 'none';" +
                 "      }" +
                 "    }" +
                 "  });" +
@@ -183,10 +183,8 @@ public class MainActivity extends AppCompatActivity {
                 "      if (box) box.style.display = 'none';" +
                 "    }" +
                 "  });" +
-                "}" +
-                "hideClutterNodes();" +
-                "setTimeout(hideClutterNodes, 800);" +
-                "setTimeout(hideClutterNodes, 2000);" +
+                "};" +
+                "window.__hideClutterNodes();" +
                 "})();";
 
         webView.evaluateJavascript(js, null);
@@ -199,11 +197,12 @@ public class MainActivity extends AppCompatActivity {
 
                 "function scanUnreadChats() {" +
                 "  try {" +
+                "    if (window.__hideClutterNodes) window.__hideClutterNodes();" +
                 "    const cards = document.querySelectorAll('div, li, a');" +
                 "    for (let i = 0; i < cards.length; i++) {" +
                 "      const el = cards[i];" +
                 "      const text = el.innerText || '';" +
-                "      if (text.includes('ID:') && el.offsetHeight > 45 && el.offsetHeight < 140) {" +
+                "      if (text.includes('ID:') && el.offsetHeight > 45 && el.offsetHeight < 145) {" +
                 "        const lines = text.split('\\n').map(s => s.trim()).filter(Boolean);" +
                 "        if (lines.length >= 3) {" +
                 "          const lastToken = lines[lines.length - 1];" +
@@ -227,12 +226,12 @@ public class MainActivity extends AppCompatActivity {
                 "  clearTimeout(debounceTimer);" +
                 "  debounceTimer = setTimeout(() => {" +
                 "    scanUnreadChats();" +
-                "  }, 500);" +
+                "  }, 400);" +
                 "});" +
 
                 "observer.observe(document.body, { childList: true, subtree: true, characterData: true });" +
-                "setInterval(scanUnreadChats, 4500);" +
-                "setTimeout(scanUnreadChats, 1500);" +
+                "setInterval(scanUnreadChats, 3500);" +
+                "setTimeout(scanUnreadChats, 1000);" +
                 "})();";
 
         webView.evaluateJavascript(js, null);
@@ -387,12 +386,16 @@ public class MainActivity extends AppCompatActivity {
         super.onResume();
         isAppInForeground = true;
         webView.onResume();
+        webView.resumeTimers();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
         isAppInForeground = false;
+        // অ্যাপের বাইরে থাকলেও টাইমার এবং ওয়েবভিউ চালু রাখবে
+        webView.onResume();
+        webView.resumeTimers();
     }
 
     @Override
