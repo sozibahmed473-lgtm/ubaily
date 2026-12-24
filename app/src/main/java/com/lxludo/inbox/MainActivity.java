@@ -26,18 +26,21 @@ import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.ProgressBar;
 
 import androidx.activity.OnBackPressedCallback;
+import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
+import java.io.ByteArrayInputStream;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -81,6 +84,7 @@ public class MainActivity extends AppCompatActivity {
         settings.setSupportZoom(false);
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
+        settings.setLoadsImagesAutomatically(true);
 
         CookieManager cookieManager = CookieManager.getInstance();
         cookieManager.setAcceptCookie(true);
@@ -105,6 +109,23 @@ public class MainActivity extends AppCompatActivity {
         });
 
         webView.setWebViewClient(new WebViewClient() {
+            @Nullable
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                String url = request.getUrl().toString().toLowerCase();
+                if (url.contains("google-analytics.com")
+                        || url.contains("googletagmanager.com")
+                        || url.contains("fonts.googleapis.com")
+                        || url.contains("fonts.gstatic.com")
+                        || url.contains("hotjar.com")
+                        || url.contains("sentry.io")
+                        || url.contains("doubleclick.net")
+                        || url.contains("connect.facebook.net")) {
+                    return new WebResourceResponse("text/plain", "UTF-8", new ByteArrayInputStream(new byte[0]));
+                }
+                return super.shouldInterceptRequest(view, request);
+            }
+
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
@@ -114,6 +135,7 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                CookieManager.getInstance().flush();
                 swipeRefresh.setRefreshing(false);
                 injectCleanLightUI();
                 injectMessageObserver();
@@ -145,11 +167,11 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /**
-     * All ট্যাবে সব দেখাবে, এবং Unread ট্যাব সিলেক্ট থাকলে অপ্রয়োজনীয় সব বার হাইড করবে
+     * চ্যাটের ভেতরে ঢুকলে সব অপশন দেখাবে, শুধু Unread লিস্ট ভিউতে অপ্রয়োজনীয় বার হাইড করবে
      */
     private void injectCleanLightUI() {
         String css = "" +
-                "html, body { background-color: #F8FAFC !important; scroll-behavior: smooth !important; -webkit-tap-highlight-color: transparent !important; }" +
+                "html, body { background-color: #F8FAFC !important; -webkit-tap-highlight-color: transparent !important; }" +
                 "body.lx-unread-mode [data-lx-hide='1'] { display: none !important; height: 0 !important; margin: 0 !important; padding: 0 !important; }" +
                 "body.lx-unread-mode nav, body.lx-unread-mode footer, body.lx-unread-mode [class*='bottom-nav'], body.lx-unread-mode [class*='BottomNav'], body.lx-unread-mode [class*='tab-bar'] { display: none !important; height: 0 !important; }";
 
@@ -162,44 +184,54 @@ public class MainActivity extends AppCompatActivity {
                 "}" +
                 "style.innerHTML = `" + css + "`;" +
 
-                "window.__isUnreadModeActive = function() {" +
-                "  var hasClearBtn = false;" +
-                "  var unreadTabGreen = false;" +
-                "  var els = document.querySelectorAll('button, a, div, span');" +
-                "  for (var i = 0; i < els.length; i++) {" +
-                "    var txt = (els[i].innerText || '').trim();" +
-                "    if (txt === 'Clear') {" +
-                "      hasClearBtn = true;" +
-                "    }" +
-                "    if (txt === 'Unread' || txt.startsWith('Unread ')) {" +
-                "      var bg = getComputedStyle(els[i]).backgroundColor;" +
-                "      var m = bg.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/);" +
-                "      if (m) {" +
-                "        var r = parseInt(m[1]), g = parseInt(m[2]), b = parseInt(m[3]);" +
-                "        if (g > r + 10 && g > b) unreadTabGreen = true;" +
-                "      }" +
+                "window.__isInsideChatConversation = function() {" +
+                "  var inputs = document.querySelectorAll('input, textarea');" +
+                "  for (var i = 0; i < inputs.length; i++) {" +
+                "    var ph = (inputs[i].placeholder || '').toLowerCase();" +
+                "    if (ph.includes('message') && !ph.includes('name, number') && inputs[i].offsetParent !== null) {" +
+                "      return true;" +
                 "    }" +
                 "  }" +
-                "  return hasClearBtn || unreadTabGreen;" +
+                "  return false;" +
+                "};" +
+
+                "window.__isUnreadModeActive = function() {" +
+                "  if (window.__isInsideChatConversation()) return false;" +
+                "  var btns = document.querySelectorAll('button, a');" +
+                "  for (var i = 0; i < btns.length; i++) {" +
+                "    if (btns[i].offsetParent === null) continue;" +
+                "    var txt = (btns[i].innerText || '').trim();" +
+                "    if (txt === 'Clear') return true;" +
+                "    if (txt === 'Unread' || txt.startsWith('Unread ')) {" +
+                "      var cls = (btns[i].className || '').toLowerCase();" +
+                "      if (cls.includes('green') || cls.includes('emerald') || cls.includes('active')) return true;" +
+                "      var bg = getComputedStyle(btns[i]).backgroundColor;" +
+                "      var m = bg.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/);" +
+                "      if (m && parseInt(m[2]) > parseInt(m[1]) + 10) return true;" +
+                "    }" +
+                "  }" +
+                "  return false;" +
                 "};" +
 
                 "window.__syncUnreadUiState = function() {" +
                 "  var isUnread = window.__isUnreadModeActive();" +
-                "  if (isUnread) {" +
-                "    document.body.classList.add('lx-unread-mode');" +
-                "  } else {" +
-                "    document.body.classList.remove('lx-unread-mode');" +
+                "  document.body.classList.toggle('lx-unread-mode', isUnread);" +
+
+                "  if (!isUnread) {" +
+                "    document.querySelectorAll('[data-lx-hide]').forEach(function(el) {" +
+                "      el.removeAttribute('data-lx-hide');" +
+                "    });" +
+                "    return;" +
                 "  }" +
 
                 "  const exactTargets = ['All messages', 'All message', 'Messenger', 'Instagram', 'Orders', 'Customers', 'Dashboard', 'Broadcast', 'Audience', 'Templates', 'AI Agent'];" +
-                "  document.querySelectorAll('button, a, div, span, h1, h2').forEach(el => {" +
+                "  document.querySelectorAll('button, a, h1, h2, span').forEach(el => {" +
+                "    if (el.getAttribute('data-lx-hide') === '1') return;" +
                 "    const txt = (el.innerText || '').trim();" +
-                "    /* ১. Chats হেডিং */" +
-                "    if (txt === 'Chats' && (el.tagName === 'H1' || el.tagName === 'H2' || parseFloat(getComputedStyle(el).fontSize) >= 22)) {" +
+                "    if (txt === 'Chats' && (el.tagName === 'H1' || el.tagName === 'H2')) {" +
                 "      if (el.parentElement && el.parentElement.offsetHeight < 120) el.parentElement.setAttribute('data-lx-hide', '1');" +
                 "      el.setAttribute('data-lx-hide', '1');" +
                 "    }" +
-                "    /* ২. All messages, Messenger, Instagram, Orders, Bottom bar */" +
                 "    if (exactTargets.includes(txt) || txt.startsWith('Ubaily AI:')) {" +
                 "      let parentRow = el.parentElement;" +
                 "      if (parentRow && parentRow.offsetHeight < 95 && !parentRow.innerText.includes('Important') && !parentRow.innerText.includes('ID:')) {" +
@@ -208,17 +240,16 @@ public class MainActivity extends AppCompatActivity {
                 "        el.setAttribute('data-lx-hide', '1');" +
                 "      }" +
                 "    }" +
-                "    /* ৩. Unread x | 0 chats | Newest first | Clear বার */" +
                 "    if (txt === 'Clear') {" +
                 "      let filterRow = el.closest('div[class*=\"flex\"]') || el.parentElement;" +
-                "      if (filterRow && filterRow.offsetHeight < 75 && !filterRow.innerText.includes('Important') && !filterRow.innerText.includes('ID:')) {" +
+                "      if (filterRow && filterRow.offsetHeight < 75 && !filterRow.innerText.includes('Important')) {" +
                 "        filterRow.setAttribute('data-lx-hide', '1');" +
                 "      }" +
                 "    }" +
                 "  });" +
 
-                "  /* ৪. একদম উপরের আইকন বার (..., বেল, ফিল্টার, রিফ্রেশ, +) */" +
                 "  document.querySelectorAll('button').forEach(btn => {" +
+                "    if (btn.getAttribute('data-lx-hide') === '1') return;" +
                 "    const rect = btn.getBoundingClientRect();" +
                 "    const txt = (btn.innerText || '').trim();" +
                 "    if (rect.top >= 0 && rect.top < 75 && rect.height > 25 && rect.height < 65 && !txt.includes('All') && !txt.includes('Unread') && !txt.includes('Important')) {" +
@@ -232,7 +263,6 @@ public class MainActivity extends AppCompatActivity {
                 "    }" +
                 "  });" +
 
-                "  /* ৫. সার্চ বার */" +
                 "  document.querySelectorAll('input').forEach(inp => {" +
                 "    if ((inp.placeholder || '').toLowerCase().includes('name, number')) {" +
                 "      let box = inp.closest('div');" +
@@ -244,8 +274,8 @@ public class MainActivity extends AppCompatActivity {
                 "if (!window.__lxClickBound) {" +
                 "  window.__lxClickBound = true;" +
                 "  document.addEventListener('click', function() {" +
-                "    setTimeout(window.__syncUnreadUiState, 60);" +
-                "    setTimeout(window.__syncUnreadUiState, 300);" +
+                "    setTimeout(window.__syncUnreadUiState, 50);" +
+                "    setTimeout(window.__syncUnreadUiState, 250);" +
                 "  }, true);" +
                 "}" +
 
@@ -288,15 +318,16 @@ public class MainActivity extends AppCompatActivity {
 
                 "let debounceTimer = null;" +
                 "const observer = new MutationObserver(() => {" +
+                "  if (window.__syncUnreadUiState) window.__syncUnreadUiState();" +
                 "  clearTimeout(debounceTimer);" +
                 "  debounceTimer = setTimeout(() => {" +
                 "    scanUnreadChats();" +
-                "  }, 350);" +
+                "  }, 600);" +
                 "});" +
 
-                "observer.observe(document.body, { childList: true, subtree: true, characterData: true });" +
-                "setInterval(scanUnreadChats, 3500);" +
-                "setTimeout(scanUnreadChats, 1000);" +
+                "observer.observe(document.body, { childList: true, subtree: true });" +
+                "setInterval(scanUnreadChats, 4000);" +
+                "setTimeout(scanUnreadChats, 1200);" +
                 "})();";
 
         webView.evaluateJavascript(js, null);
@@ -458,6 +489,7 @@ public class MainActivity extends AppCompatActivity {
     protected void onPause() {
         super.onPause();
         isAppInForeground = false;
+        CookieManager.getInstance().flush();
         webView.onResume();
         webView.resumeTimers();
     }
