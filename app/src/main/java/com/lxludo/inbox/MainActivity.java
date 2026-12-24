@@ -19,6 +19,8 @@ import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
@@ -81,17 +83,22 @@ public class MainActivity extends AppCompatActivity {
     private boolean isAppInForeground = true;
     private SharedPreferences prefs;
 
+    // হ্যাং কমানোর জন্য RAM ক্যাশ এবং ডিবাউন্সড ডিস্ক সেভার
+    private final List<ArchivedMessage> memoryArchive = new ArrayList<>();
+    private final Set<String> memoryArchiveKeys = new HashSet<>();
+    private final Set<String> notifiedCache = new HashSet<>();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Runnable diskSaveRunnable = this::flushArchiveToDisk;
+
     private static class ArchivedMessage {
         final String sender;
         final String customerId;
         final String text;
-        final long timestamp;
 
-        ArchivedMessage(String sender, String customerId, String text, long timestamp) {
+        ArchivedMessage(String sender, String customerId, String text) {
             this.sender = sender;
             this.customerId = customerId;
             this.text = text;
-            this.timestamp = timestamp;
         }
     }
 
@@ -102,6 +109,9 @@ public class MainActivity extends AppCompatActivity {
         setContentView(R.layout.activity_main);
 
         prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        loadArchiveIntoMemoryOnce();
+        notifiedCache.addAll(prefs.getStringSet(KEY_NOTIFIED_SET, new HashSet<>()));
+
         createMessageNotificationChannel();
         requestRequiredPermissions();
         startMonitorService();
@@ -152,7 +162,7 @@ public class MainActivity extends AppCompatActivity {
             @Nullable
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                String url = request.getUrl().toString().toLowerCase();
+                String url = request.getUrl().toString().toLowerCase(Locale.ROOT);
                 if (url.contains("google-analytics.com")
                         || url.contains("googletagmanager.com")
                         || url.contains("fonts.googleapis.com")
@@ -178,7 +188,7 @@ public class MainActivity extends AppCompatActivity {
                 CookieManager.getInstance().flush();
                 swipeRefresh.setRefreshing(false);
                 injectCleanLightUI();
-                injectMessageObserver();
+                injectLightweightObserver();
             }
 
             @Override
@@ -206,9 +216,6 @@ public class MainActivity extends AppCompatActivity {
         webView.loadUrl(TARGET_URL);
     }
 
-    /**
-     * নিচে ডানপাশে ফ্লোটিং স্মার্ট সার্চ বাটন যুক্ত করে (কোনো XML পরিবর্তন ছাড়াই)
-     */
     private void setupFloatingSearchButton() {
         FrameLayout root = (FrameLayout) swipeRefresh.getParent();
         btnFloatingSearch = new ImageButton(this);
@@ -221,27 +228,28 @@ public class MainActivity extends AppCompatActivity {
         circleBg.setColor(0xFF10B981);
         btnFloatingSearch.setBackground(circleBg);
 
-        int sizePx = (int) (50 * getResources().getDisplayMetrics().density);
-        int marginPx = (int) (18 * getResources().getDisplayMetrics().density);
+        int sizePx = (int) (48 * getResources().getDisplayMetrics().density);
+        int marginPx = (int) (16 * getResources().getDisplayMetrics().density);
 
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(sizePx, sizePx);
         params.gravity = Gravity.BOTTOM | Gravity.END;
         params.setMargins(marginPx, marginPx, marginPx, marginPx);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            btnFloatingSearch.setElevation(10f);
+            btnFloatingSearch.setElevation(8f);
         }
 
         btnFloatingSearch.setOnClickListener(v -> showSmartSearchDialog());
         root.addView(btnFloatingSearch, params);
     }
 
-    /**
-     * সেভ থাকা মেসেজ থেকে নাম, আইডি বা মেসেজের লেখা সার্চ করার ডায়ালগ
-     */
     private void showSmartSearchDialog() {
-        List<ArchivedMessage> allSaved = loadArchivedMessages();
-        if (allSaved.isEmpty()) {
+        List<ArchivedMessage> snapshot;
+        synchronized (memoryArchive) {
+            snapshot = new ArrayList<>(memoryArchive);
+        }
+
+        if (snapshot.isEmpty()) {
             Toast.makeText(this, "এখনো কোনো মেসেজ সেভ হয়নি। চ্যাট লোড হলে অটো সেভ হবে।", Toast.LENGTH_SHORT).show();
             return;
         }
@@ -259,13 +267,13 @@ public class MainActivity extends AppCompatActivity {
         ListView listView = new ListView(this);
         LinearLayout.LayoutParams listParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                (int) (340 * getResources().getDisplayMetrics().density)
+                (int) (320 * getResources().getDisplayMetrics().density)
         );
         listParams.topMargin = pad / 2;
         listView.setLayoutParams(listParams);
         container.addView(listView);
 
-        List<ArchivedMessage> filtered = new ArrayList<>(allSaved);
+        List<ArchivedMessage> filtered = new ArrayList<>(snapshot);
 
         ArrayAdapter<ArchivedMessage> adapter = new ArrayAdapter<ArchivedMessage>(
                 this, android.R.layout.simple_list_item_2, android.R.id.text1, filtered) {
@@ -295,7 +303,7 @@ public class MainActivity extends AppCompatActivity {
             public void onTextChanged(CharSequence s, int start, int before, int count) {
                 String q = s.toString().trim().toLowerCase(Locale.ROOT);
                 filtered.clear();
-                for (ArchivedMessage m : allSaved) {
+                for (ArchivedMessage m : snapshot) {
                     if (q.isEmpty()
                             || m.sender.toLowerCase(Locale.ROOT).contains(q)
                             || m.customerId.toLowerCase(Locale.ROOT).contains(q)
@@ -311,7 +319,7 @@ public class MainActivity extends AppCompatActivity {
         });
 
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("মেসেজ ও নাম্বার সার্চ (" + allSaved.size() + ")")
+                .setTitle("মেসেজ ও নাম্বার সার্চ (" + snapshot.size() + ")")
                 .setView(container)
                 .setNegativeButton("বন্ধ করুন", null)
                 .create();
@@ -325,9 +333,6 @@ public class MainActivity extends AppCompatActivity {
         dialog.show();
     }
 
-    /**
-     * সার্চ রেজাল্টে ক্লিক করলে All ট্যাবে গিয়ে ওই কাস্টমারের চ্যাট ওপেন করবে
-     */
     private void openChatByCustomer(String sender, String customerId) {
         String targetQuery = customerId.replace("ID:", "").trim();
         if (targetQuery.isEmpty()) {
@@ -348,7 +353,7 @@ public class MainActivity extends AppCompatActivity {
                 "  var cards = document.querySelectorAll('div, li, a');" +
                 "  for (var j = 0; j < cards.length; j++) {" +
                 "    var txt = cards[j].innerText || '';" +
-                "    if (txt.includes('ID:') && cards[j].offsetHeight > 45 && cards[j].offsetHeight < 150) {" +
+                "    if (txt.includes('ID:') && txt.length < 300) {" +
                 "      if (txt.includes('" + safeQuery + "') || txt.includes('" + safeSender + "')) {" +
                 "        cards[j].click();" +
                 "        return;" +
@@ -368,13 +373,13 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /**
-     * স্থির Unread ট্যাব স্টেট ম্যানেজমেন্ট ও চ্যাটের ভেতরে সব অপশন চালু রাখা
+     * কোনো getBoundingClientRect() বা ভারী লুপ ছাড়াই দ্রুত UI নিয়ন্ত্রণ
      */
     private void injectCleanLightUI() {
         String css = "" +
                 "html, body { background-color: #F8FAFC !important; -webkit-tap-highlight-color: transparent !important; }" +
-                "body.lx-unread-mode [data-lx-hide='1'] { display: none !important; height: 0 !important; margin: 0 !important; padding: 0 !important; }" +
-                "body.lx-unread-mode nav, body.lx-unread-mode footer, body.lx-unread-mode [class*='bottom-nav'], body.lx-unread-mode [class*='BottomNav'], body.lx-unread-mode [class*='tab-bar'] { display: none !important; height: 0 !important; }";
+                "body.lx-unread-mode [data-lx-hide='1'] { display: none !important; }" +
+                "body.lx-unread-mode nav, body.lx-unread-mode footer, body.lx-unread-mode [class*='bottom-nav'], body.lx-unread-mode [class*='BottomNav'], body.lx-unread-mode [class*='tab-bar'] { display: none !important; }";
 
         String js = "javascript:(function() {" +
                 "var style = document.getElementById('lx-clean-ui');" +
@@ -385,46 +390,61 @@ public class MainActivity extends AppCompatActivity {
                 "}" +
                 "style.innerHTML = `" + css + "`;" +
 
-                "if (!window.__lxSelectedTab) {" +
-                "  window.__lxSelectedTab = 'all';" +
-                "}" +
+                "if (!window.__lxSelectedTab) window.__lxSelectedTab = 'all';" +
                 "window.__lxLastChatState = null;" +
 
                 "window.__isInsideChatConversation = function() {" +
-                "  var inputs = document.querySelectorAll('input, textarea');" +
-                "  for (var i = 0; i < inputs.length; i++) {" +
-                "    var ph = (inputs[i].placeholder || '').toLowerCase();" +
-                "    if (ph.includes('message') && !ph.includes('name, number') && inputs[i].offsetParent !== null) {" +
-                "      return true;" +
-                "    }" +
-                "  }" +
-                "  return false;" +
+                "  return document.querySelector('input[placeholder*=\"Message\"], textarea[placeholder*=\"Message\"]') !== null;" +
                 "};" +
 
                 "window.__bindTabClicks = function() {" +
-                "  document.querySelectorAll('button, a, div').forEach(function(el) {" +
-                "    if (el.getAttribute('data-lx-tab-bound') === '1') return;" +
+                "  var tabs = document.querySelectorAll('button, a');" +
+                "  for (var i = 0; i < tabs.length; i++) {" +
+                "    var el = tabs[i];" +
+                "    if (el.__lxBound) continue;" +
                 "    var txt = (el.innerText || '').trim();" +
                 "    if (txt === 'All' || /^All\\s+\\d+$/.test(txt)) {" +
-                "      el.setAttribute('data-lx-tab-bound', '1');" +
-                "      el.addEventListener('click', function() {" +
-                "        window.__lxSelectedTab = 'all';" +
-                "        setTimeout(window.__syncUnreadUiState, 30);" +
-                "      }, true);" +
+                "      el.__lxBound = true;" +
+                "      el.addEventListener('click', function() { window.__lxSelectedTab = 'all'; setTimeout(window.__syncUnreadUiState, 50); }, true);" +
                 "    } else if (txt === 'Unread' || /^Unread\\s+\\d+$/.test(txt)) {" +
-                "      el.setAttribute('data-lx-tab-bound', '1');" +
-                "      el.addEventListener('click', function() {" +
-                "        window.__lxSelectedTab = 'unread';" +
-                "        setTimeout(window.__syncUnreadUiState, 30);" +
-                "      }, true);" +
+                "      el.__lxBound = true;" +
+                "      el.addEventListener('click', function() { window.__lxSelectedTab = 'unread'; setTimeout(window.__syncUnreadUiState, 50); }, true);" +
                 "    } else if (txt === 'Important' || /^Important\\s+\\d+$/.test(txt)) {" +
-                "      el.setAttribute('data-lx-tab-bound', '1');" +
-                "      el.addEventListener('click', function() {" +
-                "        window.__lxSelectedTab = 'important';" +
-                "        setTimeout(window.__syncUnreadUiState, 30);" +
-                "      }, true);" +
+                "      el.__lxBound = true;" +
+                "      el.addEventListener('click', function() { window.__lxSelectedTab = 'important'; setTimeout(window.__syncUnreadUiState, 50); }, true);" +
                 "    }" +
-                "  });" +
+                "  }" +
+                "};" +
+
+                "window.__tagClutterOnce = function() {" +
+                "  const hideTexts = ['All messages', 'All message', 'Messenger', 'Instagram', 'Orders', 'Customers', 'Dashboard', 'Broadcast', 'Audience', 'Templates', 'AI Agent'];" +
+                "  var nodes = document.querySelectorAll('button, a, h1, h2, span');" +
+                "  for (var i = 0; i < nodes.length; i++) {" +
+                "    var el = nodes[i];" +
+                "    if (el.__lxTagged) continue;" +
+                "    el.__lxTagged = true;" +
+                "    var txt = (el.innerText || '').trim();" +
+                "    if (txt === 'Chats' && (el.tagName === 'H1' || el.tagName === 'H2')) {" +
+                "      if (el.parentElement) el.parentElement.setAttribute('data-lx-hide', '1');" +
+                "      el.setAttribute('data-lx-hide', '1');" +
+                "    }" +
+                "    if (hideTexts.indexOf(txt) !== -1 || txt.startsWith('Ubaily AI:')) {" +
+                "      var p = el.parentElement;" +
+                "      if (p && !p.innerText.includes('Important') && !p.innerText.includes('ID:')) {" +
+                "        p.setAttribute('data-lx-hide', '1');" +
+                "      } else if (!el.innerText.includes('Important') && !el.innerText.includes('ID:')) {" +
+                "        el.setAttribute('data-lx-hide', '1');" +
+                "      }" +
+                "    }" +
+                "    if (txt === 'Clear') {" +
+                "      var row = el.parentElement;" +
+                "      if (row && !row.innerText.includes('Important')) row.setAttribute('data-lx-hide', '1');" +
+                "    }" +
+                "  }" +
+                "  var inp = document.querySelector('input[placeholder*=\"Name, number\"]');" +
+                "  if (inp && inp.parentElement) inp.parentElement.setAttribute('data-lx-hide', '1');" +
+                "  var header = document.querySelector('header');" +
+                "  if (header && !header.innerText.includes('Important')) header.setAttribute('data-lx-hide', '1');" +
                 "};" +
 
                 "window.__syncUnreadUiState = function() {" +
@@ -434,62 +454,13 @@ public class MainActivity extends AppCompatActivity {
                 "    window.__lxLastChatState = insideChat;" +
                 "    AndroidInbox.onChatStateChanged(insideChat);" +
                 "  }" +
-
                 "  var shouldHide = (!insideChat && window.__lxSelectedTab === 'unread');" +
-                "  document.body.classList.toggle('lx-unread-mode', shouldHide);" +
-
-                "  if (!shouldHide) {" +
-                "    document.querySelectorAll('[data-lx-hide]').forEach(function(el) {" +
-                "      el.removeAttribute('data-lx-hide');" +
-                "    });" +
-                "    return;" +
+                "  if (shouldHide) {" +
+                "    window.__tagClutterOnce();" +
+                "    document.body.classList.add('lx-unread-mode');" +
+                "  } else {" +
+                "    document.body.classList.remove('lx-unread-mode');" +
                 "  }" +
-
-                "  const exactTargets = ['All messages', 'All message', 'Messenger', 'Instagram', 'Orders', 'Customers', 'Dashboard', 'Broadcast', 'Audience', 'Templates', 'AI Agent'];" +
-                "  document.querySelectorAll('button, a, h1, h2, span').forEach(el => {" +
-                "    if (el.getAttribute('data-lx-hide') === '1') return;" +
-                "    const txt = (el.innerText || '').trim();" +
-                "    if (txt === 'Chats' && (el.tagName === 'H1' || el.tagName === 'H2')) {" +
-                "      if (el.parentElement && el.parentElement.offsetHeight < 120) el.parentElement.setAttribute('data-lx-hide', '1');" +
-                "      el.setAttribute('data-lx-hide', '1');" +
-                "    }" +
-                "    if (exactTargets.includes(txt) || txt.startsWith('Ubaily AI:')) {" +
-                "      let parentRow = el.parentElement;" +
-                "      if (parentRow && parentRow.offsetHeight < 95 && !parentRow.innerText.includes('Important') && !parentRow.innerText.includes('ID:')) {" +
-                "        parentRow.setAttribute('data-lx-hide', '1');" +
-                "      } else if (!el.innerText.includes('Important') && !el.innerText.includes('ID:')) {" +
-                "        el.setAttribute('data-lx-hide', '1');" +
-                "      }" +
-                "    }" +
-                "    if (txt === 'Clear') {" +
-                "      let filterRow = el.closest('div[class*=\"flex\"]') || el.parentElement;" +
-                "      if (filterRow && filterRow.offsetHeight < 75 && !filterRow.innerText.includes('Important')) {" +
-                "        filterRow.setAttribute('data-lx-hide', '1');" +
-                "      }" +
-                "    }" +
-                "  });" +
-
-                "  document.querySelectorAll('button').forEach(btn => {" +
-                "    if (btn.getAttribute('data-lx-hide') === '1') return;" +
-                "    const rect = btn.getBoundingClientRect();" +
-                "    const txt = (btn.innerText || '').trim();" +
-                "    if (rect.top >= 0 && rect.top < 75 && rect.height > 25 && rect.height < 65 && !txt.includes('All') && !txt.includes('Unread') && !txt.includes('Important')) {" +
-                "      let topRow = btn.parentElement;" +
-                "      while (topRow && topRow.parentElement && topRow.parentElement.offsetHeight < 85 && !topRow.parentElement.innerText.includes('Important')) {" +
-                "        topRow = topRow.parentElement;" +
-                "      }" +
-                "      if (topRow && topRow.offsetHeight < 85 && !topRow.innerText.includes('Important')) {" +
-                "        topRow.setAttribute('data-lx-hide', '1');" +
-                "      }" +
-                "    }" +
-                "  });" +
-
-                "  document.querySelectorAll('input').forEach(inp => {" +
-                "    if ((inp.placeholder || '').toLowerCase().includes('name, number')) {" +
-                "      let box = inp.closest('div');" +
-                "      if (box) box.setAttribute('data-lx-hide', '1');" +
-                "    }" +
-                "  });" +
                 "};" +
 
                 "window.__syncUnreadUiState();" +
@@ -499,138 +470,135 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /**
-     * নতুন মেসেজ নোটিফিকেশন + চ্যাট লিস্ট ও খোলা ইনবক্সের মেসেজ লোকাল মেমোরিতে সংরক্ষণ
+     * আল্ট্রা-লাইটওয়েট অবজারভার: WeakSet দিয়ে ডুপ্লিকেট স্ক্যান বন্ধ করে হ্যাং শূন্যে নামিয়ে আনে
      */
-    private void injectMessageObserver() {
+    private void injectLightweightObserver() {
         String js = "javascript:(function() {" +
                 "if (window.__lxObserverInstalled) return;" +
                 "window.__lxObserverInstalled = true;" +
+                "window.__scannedCardTexts = new WeakMap();" +
+                "window.__scannedBubbles = new WeakSet();" +
+                "var isScanning = false;" +
 
-                "function scanChatsAndArchive() {" +
+                "function scanChatsLightweight() {" +
+                "  if (isScanning) return;" +
+                "  isScanning = true;" +
                 "  try {" +
                 "    if (window.__syncUnreadUiState) window.__syncUnreadUiState();" +
 
-                "    /* ১. চ্যাট লিস্ট স্ক্যান (আর্কাইভ + আনরিড নোটিফিকেশন) */" +
-                "    const cards = document.querySelectorAll('div, li, a');" +
-                "    for (let i = 0; i < cards.length; i++) {" +
-                "      const el = cards[i];" +
-                "      const text = el.innerText || '';" +
-                "      if (text.includes('ID:') && el.offsetHeight > 45 && el.offsetHeight < 145) {" +
-                "        const lines = text.split('\\n').map(s => s.trim()).filter(Boolean);" +
-                "        if (lines.length >= 3) {" +
-                "          const sender = lines[0];" +
-                "          const idLine = lines.find(l => l.startsWith('ID:')) || '';" +
-                "          const lastToken = lines[lines.length - 1];" +
-                "          const hasUnreadBadge = /^[1-9][0-9]*$/.test(lastToken);" +
-                "          const msgLine = lines.find(l => l !== sender && !l.startsWith('ID:') && l !== lastToken && !l.includes(':') && l !== 'AI Off' && l !== 'AI On' && !l.endsWith('m') && !l.endsWith('h') && !l.endsWith('d')) || '';" +
+                "    /* ১. চ্যাট লিস্ট স্ক্যান (শুধুমাত্র টেক্সট বদলালেই প্রসেস করবে) */" +
+                "    var cards = document.querySelectorAll('div, li, a');" +
+                "    for (var i = 0; i < cards.length; i++) {" +
+                "      var el = cards[i];" +
+                "      var text = el.innerText;" +
+                "      if (!text || text.length < 15 || text.length > 260 || text.indexOf('ID:') === -1) continue;" +
+                "      if (window.__scannedCardTexts.get(el) === text) continue;" +
+                "      window.__scannedCardTexts.set(el, text);" +
 
-                "          if (msgLine && msgLine.length > 0) {" +
-                "            AndroidInbox.archiveMessage(sender, idLine, msgLine);" +
+                "      var lines = text.split('\\n');" +
+                "      var cleanLines = [];" +
+                "      for (var k = 0; k < lines.length; k++) {" +
+                "        var s = lines[k].trim();" +
+                "        if (s) cleanLines.push(s);" +
+                "      }" +
+                "      if (cleanLines.length >= 3) {" +
+                "        var sender = cleanLines[0];" +
+                "        var idLine = '';" +
+                "        var msgLine = '';" +
+                "        var lastToken = cleanLines[cleanLines.length - 1];" +
+                "        var hasUnreadBadge = /^[1-9][0-9]*$/.test(lastToken);" +
+
+                "        for (var m = 1; m < cleanLines.length; m++) {" +
+                "          var ln = cleanLines[m];" +
+                "          if (ln.startsWith('ID:')) idLine = ln;" +
+                "          else if (!msgLine && ln !== lastToken && ln.indexOf(':') === -1 && ln !== 'AI Off' && ln !== 'AI On') {" +
+                "            msgLine = ln;" +
                 "          }" +
+                "        }" +
 
-                "          if (hasUnreadBadge && msgLine && !msgLine.startsWith('You:')) {" +
-                "            const sig = idLine + '|' + msgLine + '|' + lastToken;" +
+                "        if (idLine && msgLine) {" +
+                "          AndroidInbox.archiveMessage(sender, idLine, msgLine);" +
+                "          if (hasUnreadBadge && !msgLine.startsWith('You:')) {" +
+                "            var sig = idLine + '|' + msgLine + '|' + lastToken;" +
                 "            AndroidInbox.onNewUnreadMessage(sender, msgLine, sig);" +
                 "          }" +
                 "        }" +
                 "      }" +
                 "    }" +
 
-                "    /* ২. খোলা চ্যাটের ভেতরের সব মেসেজ আর্কাইভ */" +
+                "    /* ২. খোলা চ্যাটের ভেতরের মেসেজ বাবল (WeakSet থাকায় প্রতিটি বাবল মাত্র ১ বার স্ক্যান হবে) */" +
                 "    if (window.__isInsideChatConversation && window.__isInsideChatConversation()) {" +
-                "      let headerSender = 'Customer';" +
-                "      let headerId = '';" +
-                "      document.querySelectorAll('span, div, p, h1, h2, h3').forEach(h => {" +
-                "        const r = h.getBoundingClientRect();" +
-                "        const t = (h.innerText || '').trim();" +
-                "        if (r.top >= 0 && r.top < 70 && t.length > 1 && t.length < 40) {" +
-                "          if (t.startsWith('ID:')) headerId = t;" +
-                "          else if (!t.includes(':') && headerSender === 'Customer') headerSender = t;" +
+                "      var bubbles = document.querySelectorAll('p, span');" +
+                "      for (var b = 0; b < bubbles.length; b++) {" +
+                "        var node = bubbles[b];" +
+                "        if (window.__scannedBubbles.has(node)) continue;" +
+                "        window.__scannedBubbles.add(node);" +
+                "        if (node.children.length > 0) continue;" +
+                "        var t = (node.innerText || '').trim();" +
+                "        if (t.length >= 2 && t.length < 250 && t.indexOf('\\n') === -1 && !t.startsWith('Today') && !t.startsWith('Yesterday')) {" +
+                "          AndroidInbox.archiveMessage('Chat Message', '', t);" +
                 "        }" +
-                "      });" +
-                "      document.querySelectorAll('div, p, span').forEach(b => {" +
-                "        const r = b.getBoundingClientRect();" +
-                "        const t = (b.innerText || '').trim();" +
-                "        if (r.top > 65 && r.bottom < window.innerHeight - 60 && t.length >= 2 && t.length < 300 && !t.includes('\\n') && !t.startsWith('Today at') && !t.startsWith('Yesterday')) {" +
-                "          if (b.children.length === 0) {" +
-                "            AndroidInbox.archiveMessage(headerSender, headerId, t);" +
-                "          }" +
-                "        }" +
-                "      });" +
+                "      }" +
                 "    }" +
-                "  } catch (e) {}" +
+                "  } catch (e) {} finally {" +
+                "    isScanning = false;" +
+                "  }" +
                 "}" +
 
-                "let debounceTimer = null;" +
-                "const observer = new MutationObserver(() => {" +
-                "  if (window.__syncUnreadUiState) window.__syncUnreadUiState();" +
-                "  clearTimeout(debounceTimer);" +
-                "  debounceTimer = setTimeout(() => {" +
-                "    scanChatsAndArchive();" +
-                "  }, 600);" +
+                "var debounceTimer = null;" +
+                "var observer = new MutationObserver(function() {" +
+                "  if (debounceTimer) return;" +
+                "  debounceTimer = setTimeout(function() {" +
+                "    debounceTimer = null;" +
+                "    scanChatsLightweight();" +
+                "  }, 1200);" +
                 "});" +
 
                 "observer.observe(document.body, { childList: true, subtree: true });" +
-                "setInterval(scanChatsAndArchive, 4000);" +
-                "setTimeout(scanChatsAndArchive, 1200);" +
+                "setInterval(scanChatsLightweight, 5000);" +
+                "setTimeout(scanChatsLightweight, 1500);" +
                 "})();";
 
         webView.evaluateJavascript(js, null);
     }
 
-    private synchronized List<ArchivedMessage> loadArchivedMessages() {
-        List<ArchivedMessage> list = new ArrayList<>();
-        try {
-            String raw = prefs.getString(KEY_SAVED_MESSAGES, "[]");
-            JSONArray arr = new JSONArray(raw);
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.getJSONObject(i);
-                list.add(new ArchivedMessage(
-                        o.optString("s", "Customer"),
-                        o.optString("id", ""),
-                        o.optString("m", ""),
-                        o.optLong("t", 0L)
-                ));
+    private void loadArchiveIntoMemoryOnce() {
+        synchronized (memoryArchive) {
+            memoryArchive.clear();
+            memoryArchiveKeys.clear();
+            try {
+                String raw = prefs.getString(KEY_SAVED_MESSAGES, "[]");
+                JSONArray arr = new JSONArray(raw);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.getJSONObject(i);
+                    String s = o.optString("s", "Customer");
+                    String id = o.optString("id", "");
+                    String m = o.optString("m", "");
+                    if (!m.isEmpty()) {
+                        memoryArchive.add(new ArchivedMessage(s, id, m));
+                        memoryArchiveKeys.add(s + "|" + m);
+                    }
+                }
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) {
         }
-        return list;
     }
 
-    private synchronized void saveArchivedMessageInternal(String sender, String customerId, String text) {
-        if (text == null || text.trim().length() < 2) return;
-        String cleanText = text.trim();
-        String cleanSender = (sender == null || sender.trim().isEmpty()) ? "Customer" : sender.trim();
-        String cleanId = (customerId == null) ? "" : customerId.trim();
-
+    private void flushArchiveToDisk() {
         try {
-            String raw = prefs.getString(KEY_SAVED_MESSAGES, "[]");
-            JSONArray arr = new JSONArray(raw);
-
-            // একই মেসেজ ডুপ্লিকেট হলে সেভ করবে না
-            int checkLimit = Math.min(arr.length(), 40);
-            for (int i = 0; i < checkLimit; i++) {
-                JSONObject existing = arr.getJSONObject(i);
-                if (existing.optString("m").equals(cleanText)
-                        && existing.optString("s").equals(cleanSender)) {
-                    return;
+            JSONArray arr = new JSONArray();
+            synchronized (memoryArchive) {
+                int limit = Math.min(memoryArchive.size(), 400);
+                for (int i = 0; i < limit; i++) {
+                    ArchivedMessage item = memoryArchive.get(i);
+                    JSONObject o = new JSONObject();
+                    o.put("s", item.sender);
+                    o.put("id", item.customerId);
+                    o.put("m", item.text);
+                    arr.put(o);
                 }
             }
-
-            JSONArray updated = new JSONArray();
-            JSONObject entry = new JSONObject();
-            entry.put("s", cleanSender);
-            entry.put("id", cleanId);
-            entry.put("m", cleanText);
-            entry.put("t", System.currentTimeMillis());
-            updated.put(entry);
-
-            int maxKeep = Math.min(arr.length(), 450);
-            for (int i = 0; i < maxKeep; i++) {
-                updated.put(arr.getJSONObject(i));
-            }
-
-            prefs.edit().putString(KEY_SAVED_MESSAGES, updated.toString()).apply();
+            prefs.edit().putString(KEY_SAVED_MESSAGES, arr.toString()).apply();
         } catch (Exception ignored) {
         }
     }
@@ -639,7 +607,6 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void onChatStateChanged(boolean insideChat) {
             runOnUiThread(() -> {
-                // চ্যাটের ভেতরে ঢুকলে পুল-টু-রিফ্রেশ বন্ধ থাকবে, বাইরে আসলে চালু হবে
                 swipeRefresh.setEnabled(!insideChat);
                 if (btnFloatingSearch != null) {
                     btnFloatingSearch.setVisibility(insideChat ? View.GONE : View.VISIBLE);
@@ -649,21 +616,43 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void archiveMessage(String sender, String customerId, String message) {
-            saveArchivedMessageInternal(sender, customerId, message);
+            if (message == null || message.trim().length() < 2) return;
+            String cleanText = message.trim();
+            String cleanSender = (sender == null || sender.trim().isEmpty()) ? "Customer" : sender.trim();
+            String cleanId = (customerId == null) ? "" : customerId.trim();
+            String key = cleanSender + "|" + cleanText;
+
+            boolean added = false;
+            synchronized (memoryArchive) {
+                if (!memoryArchiveKeys.contains(key)) {
+                    memoryArchiveKeys.add(key);
+                    memoryArchive.add(0, new ArchivedMessage(cleanSender, cleanId, cleanText));
+                    if (memoryArchive.size() > 400) {
+                        ArchivedMessage removed = memoryArchive.remove(memoryArchive.size() - 1);
+                        memoryArchiveKeys.remove(removed.sender + "|" + removed.text);
+                    }
+                    added = true;
+                }
+            }
+
+            if (added) {
+                mainHandler.removeCallbacks(diskSaveRunnable);
+                mainHandler.postDelayed(diskSaveRunnable, 3000);
+            }
         }
 
         @JavascriptInterface
         public void onNewUnreadMessage(String sender, String message, String signature) {
-            Set<String> notified = new HashSet<>(prefs.getStringSet(KEY_NOTIFIED_SET, new HashSet<>()));
-            if (notified.contains(signature)) {
-                return;
+            synchronized (notifiedCache) {
+                if (notifiedCache.contains(signature)) {
+                    return;
+                }
+                if (notifiedCache.size() > 150) {
+                    notifiedCache.clear();
+                }
+                notifiedCache.add(signature);
+                prefs.edit().putStringSet(KEY_NOTIFIED_SET, new HashSet<>(notifiedCache)).apply();
             }
-
-            if (notified.size() > 150) {
-                notified.clear();
-            }
-            notified.add(signature);
-            prefs.edit().putStringSet(KEY_NOTIFIED_SET, notified).apply();
 
             runOnUiThread(() -> {
                 triggerVibration();
@@ -807,6 +796,7 @@ public class MainActivity extends AppCompatActivity {
     protected void onPause() {
         super.onPause();
         isAppInForeground = false;
+        flushArchiveToDisk();
         CookieManager.getInstance().flush();
         webView.onResume();
         webView.resumeTimers();
@@ -814,6 +804,8 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        mainHandler.removeCallbacks(diskSaveRunnable);
+        flushArchiveToDisk();
         if (webView != null) {
             webView.destroy();
         }
