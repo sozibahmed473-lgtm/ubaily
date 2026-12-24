@@ -2,7 +2,6 @@ package com.lxludo.inbox;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
-import android.app.AlertDialog;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -11,26 +10,18 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
-import android.graphics.Color;
-import android.graphics.drawable.GradientDrawable;
 import android.media.AudioAttributes;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.provider.Settings;
-import android.text.Editable;
-import android.text.TextWatcher;
-import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
@@ -39,18 +30,9 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.ArrayAdapter;
-import android.widget.EditText;
-import android.widget.FrameLayout;
-import android.widget.ImageButton;
-import android.widget.LinearLayout;
-import android.widget.ListView;
 import android.widget.ProgressBar;
-import android.widget.TextView;
-import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
-import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
@@ -58,13 +40,8 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
-import org.json.JSONArray;
-import org.json.JSONObject;
-
 import java.io.ByteArrayInputStream;
-import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
@@ -74,33 +51,13 @@ public class MainActivity extends AppCompatActivity {
     private static final String MSG_CHANNEL_ID = "new_chat_messages";
     private static final String PREFS_NAME = "InboxNotifyPrefs";
     private static final String KEY_NOTIFIED_SET = "notified_signatures";
-    private static final String KEY_SAVED_MESSAGES = "archived_messages_json";
 
     private BackgroundWebView webView;
     private SwipeRefreshLayout swipeRefresh;
     private ProgressBar progressBar;
-    private ImageButton btnFloatingSearch;
     private boolean isAppInForeground = true;
     private SharedPreferences prefs;
-
-    // হ্যাং কমানোর জন্য RAM ক্যাশ এবং ডিবাউন্সড ডিস্ক সেভার
-    private final List<ArchivedMessage> memoryArchive = new ArrayList<>();
-    private final Set<String> memoryArchiveKeys = new HashSet<>();
     private final Set<String> notifiedCache = new HashSet<>();
-    private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final Runnable diskSaveRunnable = this::flushArchiveToDisk;
-
-    private static class ArchivedMessage {
-        final String sender;
-        final String customerId;
-        final String text;
-
-        ArchivedMessage(String sender, String customerId, String text) {
-            this.sender = sender;
-            this.customerId = customerId;
-            this.text = text;
-        }
-    }
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -109,7 +66,6 @@ public class MainActivity extends AppCompatActivity {
         setContentView(R.layout.activity_main);
 
         prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        loadArchiveIntoMemoryOnce();
         notifiedCache.addAll(prefs.getStringSet(KEY_NOTIFIED_SET, new HashSet<>()));
 
         createMessageNotificationChannel();
@@ -119,8 +75,6 @@ public class MainActivity extends AppCompatActivity {
         webView = findViewById(R.id.webView);
         swipeRefresh = findViewById(R.id.swipeRefresh);
         progressBar = findViewById(R.id.progressBar);
-
-        setupFloatingSearchButton();
 
         webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
 
@@ -216,164 +170,9 @@ public class MainActivity extends AppCompatActivity {
         webView.loadUrl(TARGET_URL);
     }
 
-    private void setupFloatingSearchButton() {
-        FrameLayout root = (FrameLayout) swipeRefresh.getParent();
-        btnFloatingSearch = new ImageButton(this);
-        btnFloatingSearch.setImageResource(android.R.drawable.ic_menu_search);
-        btnFloatingSearch.setColorFilter(Color.WHITE);
-        btnFloatingSearch.setContentDescription("Search Messages");
-
-        GradientDrawable circleBg = new GradientDrawable();
-        circleBg.setShape(GradientDrawable.OVAL);
-        circleBg.setColor(0xFF10B981);
-        btnFloatingSearch.setBackground(circleBg);
-
-        int sizePx = (int) (48 * getResources().getDisplayMetrics().density);
-        int marginPx = (int) (16 * getResources().getDisplayMetrics().density);
-
-        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(sizePx, sizePx);
-        params.gravity = Gravity.BOTTOM | Gravity.END;
-        params.setMargins(marginPx, marginPx, marginPx, marginPx);
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            btnFloatingSearch.setElevation(8f);
-        }
-
-        btnFloatingSearch.setOnClickListener(v -> showSmartSearchDialog());
-        root.addView(btnFloatingSearch, params);
-    }
-
-    private void showSmartSearchDialog() {
-        List<ArchivedMessage> snapshot;
-        synchronized (memoryArchive) {
-            snapshot = new ArrayList<>(memoryArchive);
-        }
-
-        if (snapshot.isEmpty()) {
-            Toast.makeText(this, "এখনো কোনো মেসেজ সেভ হয়নি। চ্যাট লোড হলে অটো সেভ হবে।", Toast.LENGTH_SHORT).show();
-            return;
-        }
-
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (16 * getResources().getDisplayMetrics().density);
-        container.setPadding(pad, pad, pad, pad);
-
-        EditText searchInput = new EditText(this);
-        searchInput.setHint("নাম, ID বা মেসেজের শব্দ লিখুন...");
-        searchInput.setSingleLine(true);
-        container.addView(searchInput);
-
-        ListView listView = new ListView(this);
-        LinearLayout.LayoutParams listParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                (int) (320 * getResources().getDisplayMetrics().density)
-        );
-        listParams.topMargin = pad / 2;
-        listView.setLayoutParams(listParams);
-        container.addView(listView);
-
-        List<ArchivedMessage> filtered = new ArrayList<>(snapshot);
-
-        ArrayAdapter<ArchivedMessage> adapter = new ArrayAdapter<ArchivedMessage>(
-                this, android.R.layout.simple_list_item_2, android.R.id.text1, filtered) {
-            @NonNull
-            @Override
-            public View getView(int position, @Nullable View convertView, @NonNull ViewGroup parent) {
-                View row = super.getView(position, convertView, parent);
-                TextView t1 = row.findViewById(android.R.id.text1);
-                TextView t2 = row.findViewById(android.R.id.text2);
-                ArchivedMessage item = filtered.get(position);
-                String title = item.sender + (item.customerId.isEmpty() ? "" : " (" + item.customerId + ")");
-                t1.setText(title);
-                t1.setTextColor(0xFF0F172A);
-                t2.setText(item.text);
-                t2.setTextColor(0xFF475569);
-                t2.setMaxLines(2);
-                return row;
-            }
-        };
-        listView.setAdapter(adapter);
-
-        searchInput.addTextChangedListener(new TextWatcher() {
-            @Override
-            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-
-            @Override
-            public void onTextChanged(CharSequence s, int start, int before, int count) {
-                String q = s.toString().trim().toLowerCase(Locale.ROOT);
-                filtered.clear();
-                for (ArchivedMessage m : snapshot) {
-                    if (q.isEmpty()
-                            || m.sender.toLowerCase(Locale.ROOT).contains(q)
-                            || m.customerId.toLowerCase(Locale.ROOT).contains(q)
-                            || m.text.toLowerCase(Locale.ROOT).contains(q)) {
-                        filtered.add(m);
-                    }
-                }
-                adapter.notifyDataSetChanged();
-            }
-
-            @Override
-            public void afterTextChanged(Editable s) {}
-        });
-
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("মেসেজ ও নাম্বার সার্চ (" + snapshot.size() + ")")
-                .setView(container)
-                .setNegativeButton("বন্ধ করুন", null)
-                .create();
-
-        listView.setOnItemClickListener((parent, view, position, id) -> {
-            ArchivedMessage selected = filtered.get(position);
-            dialog.dismiss();
-            openChatByCustomer(selected.sender, selected.customerId);
-        });
-
-        dialog.show();
-    }
-
-    private void openChatByCustomer(String sender, String customerId) {
-        String targetQuery = customerId.replace("ID:", "").trim();
-        if (targetQuery.isEmpty()) {
-            targetQuery = sender;
-        }
-        String safeQuery = targetQuery.replace("'", "\\'");
-        String safeSender = sender.replace("'", "\\'");
-
-        String js = "javascript:(function() {" +
-                "window.__lxSelectedTab = 'all';" +
-                "if (window.__syncUnreadUiState) window.__syncUnreadUiState();" +
-                "var btns = document.querySelectorAll('button, a');" +
-                "for (var i = 0; i < btns.length; i++) {" +
-                "  var t = (btns[i].innerText || '').trim();" +
-                "  if (t === 'All' || t.startsWith('All ')) { btns[i].click(); break; }" +
-                "}" +
-                "setTimeout(function() {" +
-                "  var cards = document.querySelectorAll('div, li, a');" +
-                "  for (var j = 0; j < cards.length; j++) {" +
-                "    var txt = cards[j].innerText || '';" +
-                "    if (txt.includes('ID:') && txt.length < 300) {" +
-                "      if (txt.includes('" + safeQuery + "') || txt.includes('" + safeSender + "')) {" +
-                "        cards[j].click();" +
-                "        return;" +
-                "      }" +
-                "    }" +
-                "  }" +
-                "  var inp = document.querySelector('input[placeholder*=\"Name, number\"]');" +
-                "  if (inp) {" +
-                "    var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;" +
-                "    setter.call(inp, '" + safeQuery + "');" +
-                "    inp.dispatchEvent(new Event('input', { bubbles: true }));" +
-                "  }" +
-                "}, 350);" +
-                "})();";
-
-        webView.evaluateJavascript(js, null);
-    }
-
     /**
-     * কোনো getBoundingClientRect() বা ভারী লুপ ছাড়াই দ্রুত UI নিয়ন্ত্রণ
+     * Unread ট্যাবে উপরের আইকন বার, OFF বাটন, Unread x / 0 chats বার এবং নিচের মেনু হাইড রাখবে।
+     * All ট্যাব বা চ্যাটের ভেতরে ঢুকলে সব অপশন দেখাবে।
      */
     private void injectCleanLightUI() {
         String css = "" +
@@ -398,53 +197,78 @@ public class MainActivity extends AppCompatActivity {
                 "};" +
 
                 "window.__bindTabClicks = function() {" +
-                "  var tabs = document.querySelectorAll('button, a');" +
+                "  var tabs = document.querySelectorAll('button, a, div, span');" +
                 "  for (var i = 0; i < tabs.length; i++) {" +
                 "    var el = tabs[i];" +
                 "    if (el.__lxBound) continue;" +
                 "    var txt = (el.innerText || '').trim();" +
                 "    if (txt === 'All' || /^All\\s+\\d+$/.test(txt)) {" +
                 "      el.__lxBound = true;" +
-                "      el.addEventListener('click', function() { window.__lxSelectedTab = 'all'; setTimeout(window.__syncUnreadUiState, 50); }, true);" +
+                "      el.addEventListener('click', function() { window.__lxSelectedTab = 'all'; setTimeout(window.__syncUnreadUiState, 40); }, true);" +
                 "    } else if (txt === 'Unread' || /^Unread\\s+\\d+$/.test(txt)) {" +
                 "      el.__lxBound = true;" +
-                "      el.addEventListener('click', function() { window.__lxSelectedTab = 'unread'; setTimeout(window.__syncUnreadUiState, 50); }, true);" +
+                "      el.addEventListener('click', function() { window.__lxSelectedTab = 'unread'; setTimeout(window.__syncUnreadUiState, 40); }, true);" +
+                "    } else if (txt === 'Awaiting' || /^Awaiting\\s+\\d+$/.test(txt)) {" +
+                "      el.__lxBound = true;" +
+                "      el.addEventListener('click', function() { window.__lxSelectedTab = 'awaiting'; setTimeout(window.__syncUnreadUiState, 40); }, true);" +
                 "    } else if (txt === 'Important' || /^Important\\s+\\d+$/.test(txt)) {" +
                 "      el.__lxBound = true;" +
-                "      el.addEventListener('click', function() { window.__lxSelectedTab = 'important'; setTimeout(window.__syncUnreadUiState, 50); }, true);" +
+                "      el.addEventListener('click', function() { window.__lxSelectedTab = 'important'; setTimeout(window.__syncUnreadUiState, 40); }, true);" +
                 "    }" +
                 "  }" +
                 "};" +
 
-                "window.__tagClutterOnce = function() {" +
-                "  const hideTexts = ['All messages', 'All message', 'Messenger', 'Instagram', 'Orders', 'Customers', 'Dashboard', 'Broadcast', 'Audience', 'Templates', 'AI Agent'];" +
-                "  var nodes = document.querySelectorAll('button, a, h1, h2, span');" +
-                "  for (var i = 0; i < nodes.length; i++) {" +
-                "    var el = nodes[i];" +
-                "    if (el.__lxTagged) continue;" +
-                "    el.__lxTagged = true;" +
-                "    var txt = (el.innerText || '').trim();" +
-                "    if (txt === 'Chats' && (el.tagName === 'H1' || el.tagName === 'H2')) {" +
-                "      if (el.parentElement) el.parentElement.setAttribute('data-lx-hide', '1');" +
-                "      el.setAttribute('data-lx-hide', '1');" +
+                "window.__markClutterElements = function() {" +
+                "  /* ১. All / Unread / Awaiting / Important ট্যাব রো খুঁজে বের করে এর উপরের সব বার ও নিচের ফিল্টার বার মার্ক করা */" +
+                "  var allDivs = document.querySelectorAll('div');" +
+                "  for (var i = 0; i < allDivs.length; i++) {" +
+                "    var box = allDivs[i];" +
+                "    var t = box.innerText || '';" +
+                "    if (t.indexOf('Unread') !== -1 && (t.indexOf('Awaiting') !== -1 || t.indexOf('Important') !== -1) && t.indexOf('ID:') === -1 && t.length < 90) {" +
+                "      var tabRow = box;" +
+                "      while (tabRow.parentElement && tabRow.parentElement.innerText && tabRow.parentElement.innerText.indexOf('ID:') === -1 && tabRow.parentElement.innerText.length < 90) {" +
+                "        tabRow = tabRow.parentElement;" +
+                "      }" +
+                "      /* ট্যাব রো-এর আগের সব এলিমেন্ট (উপরের ..., বেল, ফিল্টার, +, OFF বার) হাইড মার্ক */" +
+                "      var prev = tabRow.previousElementSibling;" +
+                "      while (prev) {" +
+                "        prev.setAttribute('data-lx-hide', '1');" +
+                "        prev = prev.previousElementSibling;" +
+                "      }" +
+                "      /* যদি ট্যাব রো-এর প্যারেন্টের আগেও কোনো হেডার ব্লক থাকে সেটিও হাইড মার্ক */" +
+                "      if (tabRow.parentElement) {" +
+                "        var parentPrev = tabRow.parentElement.previousElementSibling;" +
+                "        while (parentPrev) {" +
+                "          if (!parentPrev.innerText || parentPrev.innerText.indexOf('ID:') === -1) {" +
+                "            parentPrev.setAttribute('data-lx-hide', '1');" +
+                "          }" +
+                "          parentPrev = parentPrev.previousElementSibling;" +
+                "        }" +
+                "      }" +
+                "      /* ট্যাব রো-এর ঠিক পরের এলিমেন্টে যদি 0 chats বা Clear থাকে সেটিও হাইড মার্ক */" +
+                "      var next = tabRow.nextElementSibling;" +
+                "      if (next && next.innerText && (next.innerText.indexOf('chats') !== -1 || next.innerText.indexOf('Clear') !== -1 || next.innerText.indexOf('Newest') !== -1) && next.innerText.indexOf('ID:') === -1) {" +
+                "        next.setAttribute('data-lx-hide', '1');" +
+                "      }" +
+                "      break;" +
                 "    }" +
-                "    if (hideTexts.indexOf(txt) !== -1 || txt.startsWith('Ubaily AI:')) {" +
+                "  }" +
+
+                "  /* ২. Orders, Customers, Dashboard ও নিচের নেভিগেশন বাটন মার্ক */" +
+                "  const hideTexts = ['Orders', 'Customers', 'Dashboard', 'Broadcast', 'Audience', 'Templates', 'AI Agent', 'OFF'];" +
+                "  var nodes = document.querySelectorAll('button, a, span, div');" +
+                "  for (var j = 0; j < nodes.length; j++) {" +
+                "    var el = nodes[j];" +
+                "    var txt = (el.innerText || '').trim();" +
+                "    if (hideTexts.indexOf(txt) !== -1) {" +
                 "      var p = el.parentElement;" +
-                "      if (p && !p.innerText.includes('Important') && !p.innerText.includes('ID:')) {" +
+                "      if (p && p.innerText && p.innerText.indexOf('Unread') === -1 && p.innerText.indexOf('ID:') === -1 && p.innerText.length < 80) {" +
                 "        p.setAttribute('data-lx-hide', '1');" +
-                "      } else if (!el.innerText.includes('Important') && !el.innerText.includes('ID:')) {" +
+                "      } else if (el.innerText.indexOf('Unread') === -1 && el.innerText.indexOf('ID:') === -1) {" +
                 "        el.setAttribute('data-lx-hide', '1');" +
                 "      }" +
                 "    }" +
-                "    if (txt === 'Clear') {" +
-                "      var row = el.parentElement;" +
-                "      if (row && !row.innerText.includes('Important')) row.setAttribute('data-lx-hide', '1');" +
-                "    }" +
                 "  }" +
-                "  var inp = document.querySelector('input[placeholder*=\"Name, number\"]');" +
-                "  if (inp && inp.parentElement) inp.parentElement.setAttribute('data-lx-hide', '1');" +
-                "  var header = document.querySelector('header');" +
-                "  if (header && !header.innerText.includes('Important')) header.setAttribute('data-lx-hide', '1');" +
                 "};" +
 
                 "window.__syncUnreadUiState = function() {" +
@@ -456,7 +280,7 @@ public class MainActivity extends AppCompatActivity {
                 "  }" +
                 "  var shouldHide = (!insideChat && window.__lxSelectedTab === 'unread');" +
                 "  if (shouldHide) {" +
-                "    window.__tagClutterOnce();" +
+                "    window.__markClutterElements();" +
                 "    document.body.classList.add('lx-unread-mode');" +
                 "  } else {" +
                 "    document.body.classList.remove('lx-unread-mode');" +
@@ -470,23 +294,21 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /**
-     * আল্ট্রা-লাইটওয়েট অবজারভার: WeakSet দিয়ে ডুপ্লিকেট স্ক্যান বন্ধ করে হ্যাং শূন্যে নামিয়ে আনে
+     * শুধুমাত্র নতুন আনরিড মেসেজের নোটিফিকেশন ও UI সিঙ্ক করার জন্য আল্ট্রা-লাইটওয়েট স্ক্রিপ্ট
      */
     private void injectLightweightObserver() {
         String js = "javascript:(function() {" +
                 "if (window.__lxObserverInstalled) return;" +
                 "window.__lxObserverInstalled = true;" +
                 "window.__scannedCardTexts = new WeakMap();" +
-                "window.__scannedBubbles = new WeakSet();" +
                 "var isScanning = false;" +
 
-                "function scanChatsLightweight() {" +
+                "function scanUnreadOnly() {" +
                 "  if (isScanning) return;" +
                 "  isScanning = true;" +
                 "  try {" +
                 "    if (window.__syncUnreadUiState) window.__syncUnreadUiState();" +
 
-                "    /* ১. চ্যাট লিস্ট স্ক্যান (শুধুমাত্র টেক্সট বদলালেই প্রসেস করবে) */" +
                 "    var cards = document.querySelectorAll('div, li, a');" +
                 "    for (var i = 0; i < cards.length; i++) {" +
                 "      var el = cards[i];" +
@@ -502,41 +324,22 @@ public class MainActivity extends AppCompatActivity {
                 "        if (s) cleanLines.push(s);" +
                 "      }" +
                 "      if (cleanLines.length >= 3) {" +
-                "        var sender = cleanLines[0];" +
-                "        var idLine = '';" +
-                "        var msgLine = '';" +
                 "        var lastToken = cleanLines[cleanLines.length - 1];" +
-                "        var hasUnreadBadge = /^[1-9][0-9]*$/.test(lastToken);" +
-
-                "        for (var m = 1; m < cleanLines.length; m++) {" +
-                "          var ln = cleanLines[m];" +
-                "          if (ln.startsWith('ID:')) idLine = ln;" +
-                "          else if (!msgLine && ln !== lastToken && ln.indexOf(':') === -1 && ln !== 'AI Off' && ln !== 'AI On') {" +
-                "            msgLine = ln;" +
+                "        if (/^[1-9][0-9]*$/.test(lastToken)) {" +
+                "          var sender = cleanLines[0];" +
+                "          var idLine = '';" +
+                "          var msgLine = '';" +
+                "          for (var m = 1; m < cleanLines.length; m++) {" +
+                "            var ln = cleanLines[m];" +
+                "            if (ln.startsWith('ID:')) idLine = ln;" +
+                "            else if (!msgLine && ln !== lastToken && ln.indexOf(':') === -1 && ln !== 'AI Off' && ln !== 'AI On') {" +
+                "              msgLine = ln;" +
+                "            }" +
                 "          }" +
-                "        }" +
-
-                "        if (idLine && msgLine) {" +
-                "          AndroidInbox.archiveMessage(sender, idLine, msgLine);" +
-                "          if (hasUnreadBadge && !msgLine.startsWith('You:')) {" +
+                "          if (idLine && msgLine && !msgLine.startsWith('You:')) {" +
                 "            var sig = idLine + '|' + msgLine + '|' + lastToken;" +
                 "            AndroidInbox.onNewUnreadMessage(sender, msgLine, sig);" +
                 "          }" +
-                "        }" +
-                "      }" +
-                "    }" +
-
-                "    /* ২. খোলা চ্যাটের ভেতরের মেসেজ বাবল (WeakSet থাকায় প্রতিটি বাবল মাত্র ১ বার স্ক্যান হবে) */" +
-                "    if (window.__isInsideChatConversation && window.__isInsideChatConversation()) {" +
-                "      var bubbles = document.querySelectorAll('p, span');" +
-                "      for (var b = 0; b < bubbles.length; b++) {" +
-                "        var node = bubbles[b];" +
-                "        if (window.__scannedBubbles.has(node)) continue;" +
-                "        window.__scannedBubbles.add(node);" +
-                "        if (node.children.length > 0) continue;" +
-                "        var t = (node.innerText || '').trim();" +
-                "        if (t.length >= 2 && t.length < 250 && t.indexOf('\\n') === -1 && !t.startsWith('Today') && !t.startsWith('Yesterday')) {" +
-                "          AndroidInbox.archiveMessage('Chat Message', '', t);" +
                 "        }" +
                 "      }" +
                 "    }" +
@@ -550,95 +353,22 @@ public class MainActivity extends AppCompatActivity {
                 "  if (debounceTimer) return;" +
                 "  debounceTimer = setTimeout(function() {" +
                 "    debounceTimer = null;" +
-                "    scanChatsLightweight();" +
-                "  }, 1200);" +
+                "    scanUnreadOnly();" +
+                "  }, 1000);" +
                 "});" +
 
                 "observer.observe(document.body, { childList: true, subtree: true });" +
-                "setInterval(scanChatsLightweight, 5000);" +
-                "setTimeout(scanChatsLightweight, 1500);" +
+                "setInterval(scanUnreadOnly, 4500);" +
+                "setTimeout(scanUnreadOnly, 1200);" +
                 "})();";
 
         webView.evaluateJavascript(js, null);
     }
 
-    private void loadArchiveIntoMemoryOnce() {
-        synchronized (memoryArchive) {
-            memoryArchive.clear();
-            memoryArchiveKeys.clear();
-            try {
-                String raw = prefs.getString(KEY_SAVED_MESSAGES, "[]");
-                JSONArray arr = new JSONArray(raw);
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONObject o = arr.getJSONObject(i);
-                    String s = o.optString("s", "Customer");
-                    String id = o.optString("id", "");
-                    String m = o.optString("m", "");
-                    if (!m.isEmpty()) {
-                        memoryArchive.add(new ArchivedMessage(s, id, m));
-                        memoryArchiveKeys.add(s + "|" + m);
-                    }
-                }
-            } catch (Exception ignored) {
-            }
-        }
-    }
-
-    private void flushArchiveToDisk() {
-        try {
-            JSONArray arr = new JSONArray();
-            synchronized (memoryArchive) {
-                int limit = Math.min(memoryArchive.size(), 400);
-                for (int i = 0; i < limit; i++) {
-                    ArchivedMessage item = memoryArchive.get(i);
-                    JSONObject o = new JSONObject();
-                    o.put("s", item.sender);
-                    o.put("id", item.customerId);
-                    o.put("m", item.text);
-                    arr.put(o);
-                }
-            }
-            prefs.edit().putString(KEY_SAVED_MESSAGES, arr.toString()).apply();
-        } catch (Exception ignored) {
-        }
-    }
-
     public class InboxBridge {
         @JavascriptInterface
         public void onChatStateChanged(boolean insideChat) {
-            runOnUiThread(() -> {
-                swipeRefresh.setEnabled(!insideChat);
-                if (btnFloatingSearch != null) {
-                    btnFloatingSearch.setVisibility(insideChat ? View.GONE : View.VISIBLE);
-                }
-            });
-        }
-
-        @JavascriptInterface
-        public void archiveMessage(String sender, String customerId, String message) {
-            if (message == null || message.trim().length() < 2) return;
-            String cleanText = message.trim();
-            String cleanSender = (sender == null || sender.trim().isEmpty()) ? "Customer" : sender.trim();
-            String cleanId = (customerId == null) ? "" : customerId.trim();
-            String key = cleanSender + "|" + cleanText;
-
-            boolean added = false;
-            synchronized (memoryArchive) {
-                if (!memoryArchiveKeys.contains(key)) {
-                    memoryArchiveKeys.add(key);
-                    memoryArchive.add(0, new ArchivedMessage(cleanSender, cleanId, cleanText));
-                    if (memoryArchive.size() > 400) {
-                        ArchivedMessage removed = memoryArchive.remove(memoryArchive.size() - 1);
-                        memoryArchiveKeys.remove(removed.sender + "|" + removed.text);
-                    }
-                    added = true;
-                }
-            }
-
-            if (added) {
-                mainHandler.removeCallbacks(diskSaveRunnable);
-                mainHandler.postDelayed(diskSaveRunnable, 3000);
-            }
+            runOnUiThread(() -> swipeRefresh.setEnabled(!insideChat));
         }
 
         @JavascriptInterface
@@ -796,7 +526,6 @@ public class MainActivity extends AppCompatActivity {
     protected void onPause() {
         super.onPause();
         isAppInForeground = false;
-        flushArchiveToDisk();
         CookieManager.getInstance().flush();
         webView.onResume();
         webView.resumeTimers();
@@ -804,8 +533,6 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
-        mainHandler.removeCallbacks(diskSaveRunnable);
-        flushArchiveToDisk();
         if (webView != null) {
             webView.destroy();
         }
