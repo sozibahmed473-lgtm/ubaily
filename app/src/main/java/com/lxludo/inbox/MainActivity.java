@@ -144,12 +144,14 @@ public class MainActivity extends AppCompatActivity {
         webView.loadUrl(TARGET_URL);
     }
 
+    /**
+     * All ট্যাবে সব দেখাবে, এবং Unread ট্যাব সিলেক্ট থাকলে অপ্রয়োজনীয় সব বার হাইড করবে
+     */
     private void injectCleanLightUI() {
         String css = "" +
                 "html, body { background-color: #F8FAFC !important; scroll-behavior: smooth !important; -webkit-tap-highlight-color: transparent !important; }" +
-                "nav, footer, [class*='bottom-nav'], [class*='BottomNav'], [class*='tab-bar'] { display: none !important; height: 0 !important; }" +
-                "input[placeholder*='Name, number'], input[placeholder*='message'] { display: none !important; }" +
-                "main, [class*='chat-list'], [class*='conversation'] { padding-bottom: 12px !important; }";
+                "body.lx-unread-mode [data-lx-hide='1'] { display: none !important; height: 0 !important; margin: 0 !important; padding: 0 !important; }" +
+                "body.lx-unread-mode nav, body.lx-unread-mode footer, body.lx-unread-mode [class*='bottom-nav'], body.lx-unread-mode [class*='BottomNav'], body.lx-unread-mode [class*='tab-bar'] { display: none !important; height: 0 !important; }";
 
         String js = "javascript:(function() {" +
                 "var style = document.getElementById('lx-clean-ui');" +
@@ -160,31 +162,94 @@ public class MainActivity extends AppCompatActivity {
                 "}" +
                 "style.innerHTML = `" + css + "`;" +
 
-                "window.__hideClutterNodes = function() {" +
+                "window.__isUnreadModeActive = function() {" +
+                "  var hasClearBtn = false;" +
+                "  var unreadTabGreen = false;" +
+                "  var els = document.querySelectorAll('button, a, div, span');" +
+                "  for (var i = 0; i < els.length; i++) {" +
+                "    var txt = (els[i].innerText || '').trim();" +
+                "    if (txt === 'Clear') {" +
+                "      hasClearBtn = true;" +
+                "    }" +
+                "    if (txt === 'Unread' || txt.startsWith('Unread ')) {" +
+                "      var bg = getComputedStyle(els[i]).backgroundColor;" +
+                "      var m = bg.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/);" +
+                "      if (m) {" +
+                "        var r = parseInt(m[1]), g = parseInt(m[2]), b = parseInt(m[3]);" +
+                "        if (g > r + 10 && g > b) unreadTabGreen = true;" +
+                "      }" +
+                "    }" +
+                "  }" +
+                "  return hasClearBtn || unreadTabGreen;" +
+                "};" +
+
+                "window.__syncUnreadUiState = function() {" +
+                "  var isUnread = window.__isUnreadModeActive();" +
+                "  if (isUnread) {" +
+                "    document.body.classList.add('lx-unread-mode');" +
+                "  } else {" +
+                "    document.body.classList.remove('lx-unread-mode');" +
+                "  }" +
+
                 "  const exactTargets = ['All messages', 'All message', 'Messenger', 'Instagram', 'Orders', 'Customers', 'Dashboard', 'Broadcast', 'Audience', 'Templates', 'AI Agent'];" +
                 "  document.querySelectorAll('button, a, div, span, h1, h2').forEach(el => {" +
                 "    const txt = (el.innerText || '').trim();" +
+                "    /* ১. Chats হেডিং */" +
                 "    if (txt === 'Chats' && (el.tagName === 'H1' || el.tagName === 'H2' || parseFloat(getComputedStyle(el).fontSize) >= 22)) {" +
-                "      if (el.parentElement && el.parentElement.offsetHeight < 120) el.parentElement.style.display = 'none';" +
-                "      el.style.display = 'none';" +
+                "      if (el.parentElement && el.parentElement.offsetHeight < 120) el.parentElement.setAttribute('data-lx-hide', '1');" +
+                "      el.setAttribute('data-lx-hide', '1');" +
                 "    }" +
+                "    /* ২. All messages, Messenger, Instagram, Orders, Bottom bar */" +
                 "    if (exactTargets.includes(txt) || txt.startsWith('Ubaily AI:')) {" +
                 "      let parentRow = el.parentElement;" +
-                "      if (parentRow && parentRow.offsetHeight < 90 && !parentRow.innerText.includes('Unread') && !parentRow.innerText.includes('Important') && !parentRow.innerText.includes('ID:')) {" +
-                "        parentRow.style.display = 'none';" +
-                "      } else if (!el.innerText.includes('Unread') && !el.innerText.includes('Important') && !el.innerText.includes('ID:')) {" +
-                "        el.style.display = 'none';" +
+                "      if (parentRow && parentRow.offsetHeight < 95 && !parentRow.innerText.includes('Important') && !parentRow.innerText.includes('ID:')) {" +
+                "        parentRow.setAttribute('data-lx-hide', '1');" +
+                "      } else if (!el.innerText.includes('Important') && !el.innerText.includes('ID:')) {" +
+                "        el.setAttribute('data-lx-hide', '1');" +
+                "      }" +
+                "    }" +
+                "    /* ৩. Unread x | 0 chats | Newest first | Clear বার */" +
+                "    if (txt === 'Clear') {" +
+                "      let filterRow = el.closest('div[class*=\"flex\"]') || el.parentElement;" +
+                "      if (filterRow && filterRow.offsetHeight < 75 && !filterRow.innerText.includes('Important') && !filterRow.innerText.includes('ID:')) {" +
+                "        filterRow.setAttribute('data-lx-hide', '1');" +
                 "      }" +
                 "    }" +
                 "  });" +
+
+                "  /* ৪. একদম উপরের আইকন বার (..., বেল, ফিল্টার, রিফ্রেশ, +) */" +
+                "  document.querySelectorAll('button').forEach(btn => {" +
+                "    const rect = btn.getBoundingClientRect();" +
+                "    const txt = (btn.innerText || '').trim();" +
+                "    if (rect.top >= 0 && rect.top < 75 && rect.height > 25 && rect.height < 65 && !txt.includes('All') && !txt.includes('Unread') && !txt.includes('Important')) {" +
+                "      let topRow = btn.parentElement;" +
+                "      while (topRow && topRow.parentElement && topRow.parentElement.offsetHeight < 85 && !topRow.parentElement.innerText.includes('Important')) {" +
+                "        topRow = topRow.parentElement;" +
+                "      }" +
+                "      if (topRow && topRow.offsetHeight < 85 && !topRow.innerText.includes('Important')) {" +
+                "        topRow.setAttribute('data-lx-hide', '1');" +
+                "      }" +
+                "    }" +
+                "  });" +
+
+                "  /* ৫. সার্চ বার */" +
                 "  document.querySelectorAll('input').forEach(inp => {" +
                 "    if ((inp.placeholder || '').toLowerCase().includes('name, number')) {" +
                 "      let box = inp.closest('div');" +
-                "      if (box) box.style.display = 'none';" +
+                "      if (box) box.setAttribute('data-lx-hide', '1');" +
                 "    }" +
                 "  });" +
                 "};" +
-                "window.__hideClutterNodes();" +
+
+                "if (!window.__lxClickBound) {" +
+                "  window.__lxClickBound = true;" +
+                "  document.addEventListener('click', function() {" +
+                "    setTimeout(window.__syncUnreadUiState, 60);" +
+                "    setTimeout(window.__syncUnreadUiState, 300);" +
+                "  }, true);" +
+                "}" +
+
+                "window.__syncUnreadUiState();" +
                 "})();";
 
         webView.evaluateJavascript(js, null);
@@ -197,7 +262,7 @@ public class MainActivity extends AppCompatActivity {
 
                 "function scanUnreadChats() {" +
                 "  try {" +
-                "    if (window.__hideClutterNodes) window.__hideClutterNodes();" +
+                "    if (window.__syncUnreadUiState) window.__syncUnreadUiState();" +
                 "    const cards = document.querySelectorAll('div, li, a');" +
                 "    for (let i = 0; i < cards.length; i++) {" +
                 "      const el = cards[i];" +
@@ -226,7 +291,7 @@ public class MainActivity extends AppCompatActivity {
                 "  clearTimeout(debounceTimer);" +
                 "  debounceTimer = setTimeout(() => {" +
                 "    scanUnreadChats();" +
-                "  }, 400);" +
+                "  }, 350);" +
                 "});" +
 
                 "observer.observe(document.body, { childList: true, subtree: true, characterData: true });" +
@@ -393,7 +458,6 @@ public class MainActivity extends AppCompatActivity {
     protected void onPause() {
         super.onPause();
         isAppInForeground = false;
-        // অ্যাপের বাইরে থাকলেও টাইমার এবং ওয়েবভিউ চালু রাখবে
         webView.onResume();
         webView.resumeTimers();
     }
